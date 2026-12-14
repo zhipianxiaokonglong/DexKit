@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dexkit"
+version = "0.1.0"
+description = "Dounai computer-use module: semantic tool API in front of pluggable desktop adapters."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Dounai Contributors" }]
+keywords = ["dounai", "computer-use", "desktop", "automation", "local-first"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Operating System :: Microsoft :: Windows",
+  "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+]
+dependencies = []
+
+[project.optional-dependencies]
+# P1: the first real adapter. Kept optional so P0/Mock installs stay light.
+uacc = [
+  "uacc==1.1.0",
+  "mcp>=1.0,<2.0",
+]
+dev = [
+  "pytest>=8.0,<10.0",
+  "ruff>=0.7,<1.0",
+]
+
+[project.scripts]
+dexkit = "dexkit.__main__:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]

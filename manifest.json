@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "module_id": "local/dexkit",
+  "name": "电脑操作 · DexKit（P0 草案）",
+  "version": "0.1.0",
+  "package_seq": 1,
+  "variant": "stable",
+  "role": "auxiliary",
+  "auxiliary_kind": "tooling",
+  "category": "optional",
+  "publisher": {
+    "id": "local",
+    "name": "本地目录导入",
+    "url": ""
+  },
+  "requires": {
+    "launcher": ">=0.1.0",
+    "roles_version": "1.0.0"
+  },
+  "depends_on": [],
+  "runtime": {
+    "python": ">=3.11,<3.14",
+    "venv": "{instance_venv}",
+    "deps": {
+      "kind": "pyproject",
+      "path": "pyproject.toml",
+      "extras": []
+    }
+  },
+  "entry": {
+    "command": "{venv_python} -m dexkit",
+    "working_dir": "{module_dir}",
+    "env": {},
+    "health": null
+  },
+  "ports": [],
+  "permissions": {
+    "network": [],
+    "filesystem": [],
+    "devices": []
+  },
+  "files": {},
+  "signature": null
+}

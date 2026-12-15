@@ -185,9 +185,45 @@
 - 破坏性变更必须提升 `contract_version`，并同步 Dounai 的
   `ComputerUsePort` 实现与测试。
 
-## 7. P0 明确未提供
+## 7. 运行模式与适配器（P0/P1）
 
-- 真实桌面控制（`--adapter` 只有 `mock`）；
-- 文件读写、任意脚本、注册表、进程管理、窗口枚举以外的系统 API；
-- 多任务并发。P0 单实例串行；并发任务模型在 P1 重新评估；
-- 跨进程鉴权与审计日志持久化。
+- `--adapter mock`（默认）：确定性假数据，不触碰真实桌面；`desktop_control=false`。
+- `--adapter uacc`（T3，真实桌面）：通过本机 MCP stdio 子进程连接固定版本桌面助手；
+  `GET /v1/health` 的 `adapter` 字段为 `{"adapter": "desktop", "mock": false, "desktop_control": true, ...}`，
+  不向外暴露底层厂商名。只允许 9 个语义工具映射到精选的只读/操作助手工具，
+  不暴露批量执行、浏览器 JS、剪贴板、绘画、后台任务等原始工具。
+- `--readonly` 或环境变量 `DEXKIT_READONLY=1`：只读闸在服务层拦截一切非
+  `screen.look` 工具（`task.stop`/取消仍可用以释放按键），被拒返回
+  HTTP 403 `error.code = "readonly_mode"`；`screen.focus` 等动作不会触达适配器。
+
+### 7.1 真实适配器映射（T3）
+
+| 语义工具 | 助手工具 | 说明 |
+| --- | --- | --- |
+| `screen.look` | `get_screen_info`（可选 `screenshot`） | 返回文本地图；`include_screenshot=true` 时附加受大小限制的 data URL |
+| `screen.focus` | `focus_window` | `window` → `title` |
+| `pointer.click` | `click` | `clicks` → `count` |
+| `pointer.drag` | `drag` | `from/to` → `start_x/start_y/end_x/end_y` |
+| `pointer.scroll` | `scroll` | `delta_y/delta_x` → `direction` + `amount(1..10)` |
+| `keyboard.type` | `type_text` | 仅传文本 |
+| `keyboard.hotkey` | `hotkey` | keys 统一小写 |
+| `app.launch` | `launch_app` / `open_url` | http(s) 目标走 `open_url`，其余走 `launch_app` |
+| `task.stop` / 取消 | 终止助手子进程 + 释放按键 | 下次调用懒重启；不向助手发起新动作 |
+
+### 7.2 新增错误码（T3）
+
+| HTTP | `error.code` | 说明 |
+| --- | --- | --- |
+| 403 | `readonly_mode` | 只读模式拒绝所有动作工具 |
+| 409 | `cancelled` | 用户接手/鼠标拉远被助手安全哨兵中止 |
+| 502 | `action_failed` | 助手返回失败（不转发原始错误细节） |
+| 503 | `adapter_unavailable` | 助手进程不可用/已退出（可重试重启） |
+| 504 | `adapter_timeout` | 单次工具调用超时 |
+
+### 7.3 开发机完整版 venv（T3）
+
+- `D:\Program\DexKit\.venv`（Python 3.11、仓库内、`.gitignore` 已忽略）；
+- 完整安装 `-e ".[uacc,dev]"`：固定 `uacc==1.1.0`（MIT），wheel SHA256
+  `7e9516f00c0de117ab904c584d59b2c9e8506d283c1f4d4c88e8a6e53dd254a8`；
+  不自动升级；`uacc` 只在适配器实现与文档中出现。
+- 多任务/跨进程鉴权/审计仍不在 DexKit（由 Dounai 监督者负责）。

@@ -19,11 +19,28 @@ import sys
 import threading
 from collections.abc import Sequence
 
+from .adapters.base import Adapter
 from .adapters.mock import MockAdapter
 from .server import DexKitService, make_server
 
 DEFAULT_PORT = 8104
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def _build_adapter(choice: str, readonly: bool) -> Adapter:
+    if choice == "mock":
+        adapter: Adapter = MockAdapter()
+    elif choice == "uacc":
+        from .adapters.uacc import UaccAdapter
+
+        adapter = UaccAdapter()
+    else:  # pragma: no cover - argparse prevents this
+        raise SystemExit(f"dexkit: unknown adapter {choice!r}")
+    if readonly:
+        from .readonly import ReadOnlyAdapter
+
+        adapter = ReadOnlyAdapter(adapter)
+    return adapter
 
 
 def _default_port() -> int:
@@ -52,8 +69,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--adapter",
         default="mock",
-        choices=["mock"],
-        help="Desktop adapter. P0 only provides 'mock'.",
+        choices=["mock", "uacc"],
+        help=(
+            "Desktop adapter. Development default is 'mock'; 'uacc' launches the "
+            "real local desktop helper."
+        ),
+    )
+    parser.add_argument(
+        "--readonly",
+        action="store_true",
+        default=os.environ.get("DEXKIT_READONLY", "").strip() in {"1", "true", "yes"},
+        help="Refuse every control action; only screen.look and task.stop are allowed.",
     )
     return parser
 
@@ -68,7 +94,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("dexkit: port must be between 1 and 65535", file=sys.stderr)
         return 2
 
-    service = DexKitService(MockAdapter())
+    service = DexKitService(_build_adapter(args.adapter, args.readonly))
     server = make_server(service, host=args.host, port=port)
 
     def _stop(_signum: int, _frame: object) -> None:
@@ -84,7 +110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 signal.signal(sig, _stop)
 
     print(
-        f"dexkit: mock adapter listening on http://{args.host}:{port}",
+        f"dexkit: {args.adapter} adapter listening on http://{args.host}:{port}"
+        + (" (read-only)" if args.readonly else ""),
         file=sys.stderr,
         flush=True,
     )

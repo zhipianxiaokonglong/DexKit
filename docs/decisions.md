@@ -64,3 +64,21 @@
 - 不修改 `Dounai_launcher`；
 - 不改 `Dounai/docs/architecture.md` 的既有原则；
 - 不做真实鼠标、键盘、窗口或文件操作。
+
+## 6. T3 真实适配器决策（2026-12-15）
+
+- 适配器：新增 `src/dexkit/adapters/mcp_client.py`（纯标准库 MCP stdio JSON-RPC 客户端：
+  握手、最小环境变量、超时、进程退出归一化、懒重启、cancel 杀进程）；
+  `src/dexkit/adapters/uacc.py`（9 语义工具 → 精选助手工具映射、错误码归一化、
+  取消杀进程并释放按键）；`src/dexkit/readonly.py`（只读闸，服务层拒绝非
+  `screen.look` 动作，`task.stop`/取消仍可用）。
+- 对外健康字段使用 `adapter: "desktop"`，不把厂商名写入对外契约/错误消息/日志；
+  `uacc` 只出现在适配器实现与 docs。
+- 真实助手固定 `uacc==1.1.0`，wheel SHA256
+  `7e9516f00c0de117ab904c584d59b2c9e8506d283c1f4d4c88e8a6e53dd254a8`（已用本地
+  wheel 核对一致），MIT；开发机完整版 venv 位于 `D:\Program\DexKit\.venv`（已加入
+  `.gitignore`），不自动升级。
+- `--adapter` 支持 `mock`（默认）/`uacc`；`--readonly` 或 `DEXKIT_READONLY=1` 开启
+  只读闸。
+- 真实桌面操作仍需用户在电脑前明确确认后另行验收（T3 验收中的真实读屏/聚焦/
+  记事本输入未由 AI 自动执行）。

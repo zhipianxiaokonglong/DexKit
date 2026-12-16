@@ -15,6 +15,7 @@ import contextlib
 import math
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -79,6 +80,190 @@ def default_command() -> list[str]:
         "--safe-mode",
         "true",
     ]
+
+
+_LAUNCH_ALIASES = {
+    "google chrome": "chrome",
+    "chrome browser": "chrome",
+    "microsoft edge": "edge",
+    "edge browser": "edge",
+    "msedge": "edge",
+    "msedge.exe": "edge",
+    "file explorer": "explorer",
+    "文件资源管理器": "explorer",
+    "资源管理器": "explorer",
+    "记事本": "notepad",
+    "计算器": "calc",
+    "画图": "mspaint",
+    "设置": "ms-settings:",
+    "windows 设置": "ms-settings:",
+}
+
+
+def normalize_launch_target(target: str) -> str:
+    """Map friendly app names to the helper's documented launch aliases.
+
+    The helper otherwise treats an unknown display name as a raw executable
+    path, tries a shell fallback, and can report success without opening
+    anything (e.g. "Google Chrome" vs "chrome").
+    """
+    return _LAUNCH_ALIASES.get(target.strip().lower(), target)
+
+
+_UIA_ROLES = {
+    "Button": "button",
+    "Edit": "text_input",
+    "Hyperlink": "link",
+    "Document": "document",
+    "Text": "text",
+    "TabItem": "tab",
+    "ListItem": "list_item",
+    "MenuItem": "menu_item",
+    "ComboBox": "combo_box",
+    "CheckBox": "checkbox",
+    "RadioButton": "radio_button",
+}
+_UIA_INTERACTIVE = {
+    "button",
+    "text_input",
+    "link",
+    "tab",
+    "list_item",
+    "menu_item",
+    "combo_box",
+    "checkbox",
+    "radio_button",
+}
+_UIA_MAX_ITEMS = 180
+_UIA_MAX_CHARS = 24_000
+
+
+def _clean_uia_label(value: str) -> str:
+    return " ".join(value.replace('"', "'").split())[:220]
+
+
+def windows_uia_snapshot() -> dict[str, Any] | None:
+    """Read the foreground window's Windows UIA tree as a DexKit text map.
+
+    The pinned helper's own accessibility scan returns only the window title
+    (and browser bubbles) for Chromium browsers, so page text/controls are
+    invisible to ``screen.look``. Windows UI Automation itself exposes them;
+    this fallback uses the already-installed UIA client without changing the
+    helper. Returns None when unavailable.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        import win32gui
+        from pywinauto import Desktop
+    except Exception:
+        return None
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return None
+        title = (win32gui.GetWindowText(hwnd) or "").strip()
+        wrapper = Desktop(backend="uia").window(handle=hwnd)
+        descendants = wrapper.descendants()
+    except Exception:
+        return None
+    screen_w = ctypes.windll.user32.GetSystemMetrics(0)
+    screen_h = ctypes.windll.user32.GetSystemMetrics(1)
+    interactive_lines: list[str] = []
+    visible_lines: list[str] = []
+    elements: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int, int]] = set()
+    total_chars = 0
+    ref = 0
+    for child in descendants:
+        if len(elements) + len(visible_lines) >= _UIA_MAX_ITEMS:
+            break
+        try:
+            info = child.element_info
+            raw_name = info.name or ""
+            role = _UIA_ROLES.get(info.control_type)
+            if not role or not raw_name.strip():
+                continue
+            rect = info.rectangle
+            cx = int((rect.left + rect.right) / 2)
+            cy = int((rect.top + rect.bottom) / 2)
+            if rect.right <= rect.left or rect.bottom <= rect.top:
+                continue
+            label = _clean_uia_label(raw_name)
+            if not label:
+                continue
+            key = (role, label, cx, cy)
+            if key in seen:
+                continue
+            seen.add(key)
+            ref += 1
+            interactive = role in _UIA_INTERACTIVE
+            line = f'  [u{ref}] {role:<13} "{label}" at ({cx}, {cy})'
+            if interactive:
+                flags = " clickable" if role != "text_input" else " editable"
+                line = f"{line}{flags}"
+                interactive_lines.append(line)
+                elements.append(
+                    {
+                        "ref": f"u{ref}",
+                        "role": role,
+                        "label": label,
+                        "x": cx,
+                        "y": cy,
+                        "clickable": role != "text_input",
+                        "editable": role == "text_input",
+                    }
+                )
+            else:
+                visible_lines.append(f'  [u{ref}] "{label}" at ({cx}, {cy})')
+            total_chars += len(line)
+            if total_chars > _UIA_MAX_CHARS:
+                break
+        except Exception:
+            continue
+    if not interactive_lines and not visible_lines:
+        return None
+    parts = [
+        f'Screen: {screen_w}x{screen_h} | Window: "{_clean_uia_label(title)}"',
+        "─── Interactive Elements ───",
+        *interactive_lines,
+        "─── Visible Text ───",
+        *visible_lines,
+    ]
+    text_map = "\n".join(parts)[:MAX_TEXT_MAP_CHARS]
+    return {
+        "active_window": {"title": title, "app": ""},
+        "text_map": text_map,
+        "elements": elements,
+        "interactive_count": len(interactive_lines),
+        "truncated": total_chars > _UIA_MAX_CHARS,
+    }
+
+
+_WINDOW_ALIASES = {
+    "桌面": "Program Manager",
+    "desktop": "Program Manager",
+}
+
+
+def normalize_focus_window(window: str) -> str:
+    """Map friendly window names to titles the helper can focus."""
+    return _WINDOW_ALIASES.get(window.strip().lower(), window)
+
+
+def _needs_browser_uia_fallback(title: str, payload: dict[str, Any], text_map: str) -> bool:
+    """Chromium browsers: the helper's scan can return only chrome labels."""
+    lower = title.lower()
+    if not any(
+        marker in lower
+        for marker in ("google chrome", "microsoft edge", "mozilla firefox", "- chrome", "- edge")
+    ):
+        return False
+    element_lines = sum(1 for line in text_map.splitlines() if "] " in line)
+    total = payload.get("total_elements")
+    return element_lines <= 6 or (isinstance(total, (int, float)) and total <= 8)
 
 
 def _release_inputs() -> None:
@@ -184,6 +369,18 @@ class UaccAdapter:
     # MCP call helpers
     # ------------------------------------------------------------------
 
+    def _acknowledge_helper_override(self) -> None:
+        """Clear the helper's own mouse-override latch (best effort).
+
+        uacc 1.1.0's MouseSentinel expects the pointer at the previous action
+        coordinate; the helper's own next mouse movement beyond ~150 px trips
+        that latch mid-action, so the following action is rejected with
+        ``killed``. Dounai's supervisor owns real takeover/abort detection;
+        DexKit clears this self-inflicted latch and retries once.
+        """
+        with contextlib.suppress(Exception):
+            self._client.call_tool("acknowledge_user_override", {}, timeout_s=5.0)
+
     def _call(
         self, helper_tool: str, arguments: dict[str, Any], *, timeout_s: float | None = None
     ) -> tuple[McpToolResult, dict[str, Any]]:
@@ -191,40 +388,75 @@ class UaccAdapter:
             raise ToolError(
                 "unknown_tool", "Tool is not in the desktop allowlist.", status_code=404
             )
-        try:
-            result = self._client.call_tool(
-                helper_tool,
-                arguments,
-                timeout_s=timeout_s if timeout_s is not None else self._timeout_s,
-            )
-        except McpError as exc:
-            code, message, status = _map_mcp_error(exc)
+        # A cancel kills the helper process; an immediate first call can race
+        # with that teardown. Restart lazily before sending, with one retry:
+        # this happens before any action is transmitted so it cannot repeat it.
+        start_error: McpError | None = None
+        for start_attempt in range(2):
+            try:
+                self._client.ensure_started()
+                start_error = None
+                break
+            except McpError as exc:
+                start_error = exc
+                if start_attempt == 0 and exc.code in {
+                    "unavailable",
+                    "process_exited",
+                    "protocol",
+                    "timeout",
+                }:
+                    time.sleep(0.15)
+                    continue
+                break
+        if start_error is not None:
+            code, message, status = _map_mcp_error(start_error)
             self._last_error = code
-            raise ToolError(code, message, status_code=status) from exc
-        except Exception as exc:  # defensive boundary
-            self._last_error = "adapter_error"
-            raise ToolError(
-                "adapter_error", "The desktop adapter failed.", status_code=500
-            ) from exc
-        if result.is_error:
-            self._last_error = "action_failed"
-            raise ToolError(
-                "action_failed", "The desktop adapter reported a failure.", status_code=502
-            )
-        payload = _payload(result)
-        if payload.get("success") is False:
-            if payload.get("killed"):
-                self._last_error = "cancelled"
-                raise ToolError(
-                    "cancelled",
-                    "The action was cancelled by the user override.",
-                    status_code=409,
+            raise ToolError(code, message, status_code=status) from start_error
+        for attempt in range(2):
+            try:
+                result = self._client.call_tool(
+                    helper_tool,
+                    arguments,
+                    timeout_s=timeout_s if timeout_s is not None else self._timeout_s,
                 )
-            self._last_error = "action_failed"
-            raise ToolError(
-                "action_failed", "The desktop adapter reported a failure.", status_code=502
-            )
-        return result, payload
+            except McpError as exc:
+                code, message, status = _map_mcp_error(exc)
+                self._last_error = code
+                raise ToolError(code, message, status_code=status) from exc
+            except Exception as exc:  # defensive boundary
+                self._last_error = "adapter_error"
+                raise ToolError(
+                    "adapter_error", "The desktop adapter failed.", status_code=500
+                ) from exc
+            if result.is_error:
+                self._last_error = "action_failed"
+                raise ToolError(
+                    "action_failed",
+                    "The desktop adapter reported a failure.",
+                    status_code=502,
+                )
+            payload = _payload(result)
+            if payload.get("success") is False:
+                if payload.get("killed") and attempt == 0:
+                    self._acknowledge_helper_override()
+                    continue
+                if payload.get("killed"):
+                    self._last_error = "cancelled"
+                    raise ToolError(
+                        "cancelled",
+                        "The action was cancelled by the user override.",
+                        status_code=409,
+                    )
+                self._last_error = "action_failed"
+                raise ToolError(
+                    "action_failed",
+                    "The desktop adapter reported a failure.",
+                    status_code=502,
+                )
+            return result, payload
+        raise ToolError(  # pragma: no cover - loop always returns or raises
+            "adapter_error", "The desktop adapter failed.", status_code=500
+        )
 
     # ------------------------------------------------------------------
     # Adapter protocol
@@ -252,6 +484,17 @@ class UaccAdapter:
             title = active_raw
         text_map = str(payload.get("text_map") or "")
         truncated = bool(payload.get("truncated"))
+        elements: list[dict[str, Any]] = []
+        interactive_count = payload.get("interactive_elements")
+        if _needs_browser_uia_fallback(title, payload, text_map):
+            snapshot = windows_uia_snapshot()
+            if snapshot and len(snapshot["text_map"]) > len(text_map) + 80:
+                text_map = snapshot["text_map"]
+                elements = snapshot["elements"]
+                interactive_count = snapshot.get("interactive_count")
+                truncated = truncated or bool(snapshot.get("truncated"))
+                if snapshot["active_window"]["title"]:
+                    title = snapshot["active_window"]["title"]
         if len(text_map) > MAX_TEXT_MAP_CHARS:
             text_map = text_map[:MAX_TEXT_MAP_CHARS]
             truncated = True
@@ -262,15 +505,15 @@ class UaccAdapter:
         result: dict[str, Any] = {
             "active_window": {"title": title, "app": app},
             "text_map": text_map,
-            "elements": [],
+            "elements": elements,
             "truncated": truncated,
         }
         if payload.get("screen_width") is not None:
             result["screen_width"] = payload.get("screen_width")
         if payload.get("screen_height") is not None:
             result["screen_height"] = payload.get("screen_height")
-        if payload.get("interactive_elements") is not None:
-            result["interactive_elements"] = payload.get("interactive_elements")
+        if interactive_count is not None:
+            result["interactive_elements"] = interactive_count
         if include_screenshot:
             shot_result, shot_payload = self._call("screenshot", {"image_format": "PNG"})
             if shot_result.images:
@@ -287,7 +530,9 @@ class UaccAdapter:
         with self._lock:
             if name == "screen.focus":
                 window = str(arguments["window"])
-                _result, payload = self._call("focus_window", {"title": window})
+                _result, payload = self._call(
+                    "focus_window", {"title": normalize_focus_window(window)}
+                )
                 focused = payload.get("title") or payload.get("matched_title") or window
                 return {"focused": str(focused)}
             if name == "pointer.click":
@@ -348,7 +593,10 @@ class UaccAdapter:
                 return {"typed_chars": len(text)}
             if name == "keyboard.hotkey":
                 keys = [str(k).strip().lower() for k in arguments.get("keys") or []]
-                self._call("hotkey", {"keys": keys})
+                # PyAutoGUI's "enter" name does not activate browser omnibox
+                # suggestions; "return" is the main Enter key.
+                wire_keys = ["return" if key == "enter" else key for key in keys]
+                self._call("hotkey", {"keys": wire_keys})
                 return {"pressed": keys}
             if name == "app.launch":
                 target = str(arguments["target"])
@@ -357,7 +605,7 @@ class UaccAdapter:
                     self._call("open_url", {"url": target})
                     return {"launched": target, "args": args}
                 joined = " ".join(args)
-                helper_args: dict[str, Any] = {"app": target}
+                helper_args: dict[str, Any] = {"app": normalize_launch_target(target)}
                 if joined:
                     helper_args["arguments"] = joined
                 self._call("launch_app", helper_args)

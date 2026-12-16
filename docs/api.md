@@ -200,15 +200,15 @@
 
 | 语义工具 | 助手工具 | 说明 |
 | --- | --- | --- |
-| `screen.look` | `get_screen_info`（可选 `screenshot`） | 返回文本地图；`include_screenshot=true` 时附加受大小限制的 data URL |
-| `screen.focus` | `focus_window` | `window` → `title` |
+| `screen.look` | `get_screen_info`（可选 `screenshot`） | 返回文本地图；`include_screenshot=true` 时附加受大小限制的 data URL。Chromium 浏览器的助手扫描只返回窗口标题/浏览器气泡时，用本机 Windows UIA 读取前景窗口作为兜底（页面文本与交互元素） |
+| `screen.focus` | `focus_window` | `window` → `title`；`桌面`/`desktop` 归一为 `Program Manager` |
 | `pointer.click` | `click` | `clicks` → `count` |
 | `pointer.drag` | `drag` | `from/to` → `start_x/start_y/end_x/end_y` |
 | `pointer.scroll` | `scroll` | `delta_y/delta_x` → `direction` + `amount(1..10)` |
 | `keyboard.type` | `type_text` | 仅传文本 |
-| `keyboard.hotkey` | `hotkey` | keys 统一小写 |
-| `app.launch` | `launch_app` / `open_url` | http(s) 目标走 `open_url`，其余走 `launch_app` |
-| `task.stop` / 取消 | 终止助手子进程 + 释放按键 | 下次调用懒重启；不向助手发起新动作 |
+| `keyboard.hotkey` | `hotkey` | keys 统一小写；`enter` 上线时归一为 `return`（主回车键） |
+| `app.launch` | `launch_app` / `open_url` | http(s) 目标走 `open_url`，其余走 `launch_app`；常见显示名（Google Chrome→chrome、记事本→notepad、资源管理器→explorer、设置→ms-settings: 等）先归一为助手别名 |
+| `task.stop` / 取消 | 终止助手子进程 + 释放按键 | 下次调用懒重启（启动阶段遇取消竞态自动重试一次，不重发动作）；不向助手发起新动作 |
 
 ### 7.2 新增错误码（T3）
 
@@ -234,3 +234,10 @@
   `uacc.core.accessibility.invalidate_tree_cache`，再调用助手 `main()`，
   不改 wheel，结果与错误码语义保持正确（动作成功返回 200）。
   `/v1/health` 仍报告 `pinned_version: 1.1.0` 与 `helper_tools: 68`。
+- 其他助手行为兼容（不改 wheel）：
+  - 助手自带 MouseSentinel 在它自己跨屏移动鼠标后会误置 `killed`，导致后续调用
+    被 409 `cancelled` 阻塞约 5 秒；适配器收到 `killed` 时调用助手内部
+    `acknowledge_user_override` 后重试一次同一动作（动作此前未执行），真实急停
+    由 Dounai 监督者负责（中止时调用 DexKit `/v1/tasks/cancel`）。
+  - `launch_app` 对未识别名称可能返回成功但未启动，因此增加常见应用名归一。
+  - Chromium 浏览器页面文本不可见，`screen.look` 使用 Windows UIA 兜底。

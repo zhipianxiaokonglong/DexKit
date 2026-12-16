@@ -255,6 +255,172 @@ def test_adapter_exposes_only_semantic_names_in_tool_map() -> None:
     assert len(TOOL_MAP) == 9
 
 
+def test_killed_helper_override_is_acknowledged_and_retried_once() -> None:
+    class KilledOnce(FakeMcpClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.killed = True
+            self.acknowledged = 0
+
+        def call_tool(
+            self, name: str, arguments: dict[str, Any], *, timeout_s: float | None = None
+        ) -> McpToolResult:
+            self.calls.append((name, arguments))
+            if name == "acknowledge_user_override":
+                self.acknowledged += 1
+                self.killed = False
+                return McpToolResult(texts=[json.dumps({"success": True})])
+            if name == "type_text" and self.killed:
+                return McpToolResult(texts=[json.dumps({"success": False, "killed": True})])
+            return McpToolResult(texts=[json.dumps({"success": True, "typed_chars": 3})])
+
+    client = KilledOnce()
+    adapter = UaccAdapter(client)
+    result = adapter.act("keyboard.type", {"text": "abc"})
+    assert result["typed_chars"] == 3
+    assert client.acknowledged == 1
+    assert [call[0] for call in client.calls] == [
+        "type_text",
+        "acknowledge_user_override",
+        "type_text",
+    ]
+
+
+def test_helper_override_still_killed_twice_surfaces_cancelled() -> None:
+    killed = McpToolResult(texts=[json.dumps({"success": False, "killed": True})])
+    client = FakeMcpClient({"type_text": killed})
+    adapter = UaccAdapter(client)
+    with pytest.raises(ToolError) as info:
+        adapter.act("keyboard.type", {"text": "abc"})
+    assert info.value.code == "cancelled"
+    assert info.value.status_code == 409
+    assert [call[0] for call in client.calls] == [
+        "type_text",
+        "acknowledge_user_override",
+        "type_text",
+    ]
+
+
+def test_hotkey_maps_enter_to_return_for_wire_and_keeps_contract_name() -> None:
+    client = FakeMcpClient()
+    adapter = UaccAdapter(client)
+    result = adapter.act("keyboard.hotkey", {"keys": ["Ctrl", "Enter"]})
+    assert result["pressed"] == ["ctrl", "enter"]
+    assert client.calls[-1] == ("hotkey", {"keys": ["ctrl", "return"]})
+
+
+def test_sparse_chromium_scan_uses_windows_uia_fallback(monkeypatch) -> None:
+    import dexkit.adapters.uacc as uacc_module
+
+    class BrowserClient(FakeMcpClient):
+        def call_tool(self, name, arguments, *, timeout_s=None):  # type: ignore[override]
+            if name == "get_screen_info":
+                title = "Dounai DexKit - 搜索 - Google Chrome"
+                payload = {
+                    "success": True,
+                    "screen_width": 2560,
+                    "screen_height": 1440,
+                    "active_window": {"title": title},
+                    "total_elements": 2,
+                    "interactive_elements": 1,
+                    "text_map": f'Screen: 2560x1440 | Window: "{title}"\n'
+                    "─── Visible Text ───\n  [e1] title at (10, 10)",
+                }
+                return McpToolResult(texts=[json.dumps(payload, ensure_ascii=False)])
+            return super().call_tool(name, arguments, timeout_s=timeout_s)
+
+    snapshot = {
+        "active_window": {"title": "Dounai DexKit - 搜索 - Google Chrome", "app": ""},
+        "text_map": 'Screen: 2560x1440 | Window: "Dounai DexKit - 搜索 - Google Chrome"\n'
+        "─── Interactive Elements ───\n"
+        '  [u1] button        "搜索" at (100, 200) clickable\n'
+        "─── Visible Text ───\n"
+        '  [u2] "第一条结果标题" at (300, 400)',
+        "elements": [{"ref": "u1", "role": "button", "label": "搜索", "x": 100, "y": 200}],
+        "interactive_count": 1,
+        "truncated": False,
+    }
+    monkeypatch.setattr(uacc_module, "windows_uia_snapshot", lambda: snapshot)
+    result = UaccAdapter(BrowserClient()).observe({})
+    assert "第一条结果标题" in result["text_map"]
+    assert result["elements"][0]["label"] == "搜索"
+    assert result["interactive_elements"] == 1
+
+
+def test_rich_chromium_scan_does_not_need_fallback(monkeypatch) -> None:
+    import dexkit.adapters.uacc as uacc_module
+
+    class RichClient(FakeMcpClient):
+        def call_tool(self, name, arguments, *, timeout_s=None):  # type: ignore[override]
+            if name == "get_screen_info":
+                lines = [
+                    'Screen: 1x1 | Window: "Search - Google Chrome"',
+                    *[
+                        f'  [e{i}] button "结果{i}" at (10, {20 + i}) clickable'
+                        for i in range(1, 8)
+                    ],
+                ]
+                payload = {
+                    "success": True,
+                    "active_window": {"title": "Search - Google Chrome"},
+                    "total_elements": 42,
+                    "interactive_elements": 9,
+                    "text_map": "\n".join(lines),
+                }
+                return McpToolResult(texts=[json.dumps(payload, ensure_ascii=False)])
+            return super().call_tool(name, arguments, timeout_s=timeout_s)
+
+    def fail_snapshot() -> dict[str, Any]:
+        raise AssertionError("fallback should not be used for rich scans")
+
+    monkeypatch.setattr(uacc_module, "windows_uia_snapshot", fail_snapshot)
+    result = UaccAdapter(RichClient()).observe({})
+    assert "button" in result["text_map"]
+    assert result["elements"] == []
+
+
+def test_screen_focus_maps_desktop_alias_to_program_manager() -> None:
+    client = FakeMcpClient()
+    adapter = UaccAdapter(client)
+    adapter.act("screen.focus", {"window": "桌面"})
+    assert client.calls[-1] == ("focus_window", {"title": "Program Manager"})
+    adapter.act("screen.focus", {"window": "Notepad"})
+    assert client.calls[-1] == ("focus_window", {"title": "Notepad"})
+
+
+def test_helper_start_race_is_retried_once_before_action() -> None:
+    class FlakyStartClient(FakeMcpClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.start_calls = 0
+
+        def ensure_started(self) -> None:
+            self.start_calls += 1
+            if self.start_calls == 1:
+                raise McpError("unavailable", "helper was being torn down")
+
+    client = FlakyStartClient()
+    adapter = UaccAdapter(client)
+    result = adapter.act("keyboard.type", {"text": "abc"})
+    assert result["typed_chars"] == 3
+    assert client.start_calls == 2
+    assert client.calls[-1] == ("type_text", {"text": "abc"})
+
+
+def test_app_launch_normalizes_friendly_app_names() -> None:
+    client = FakeMcpClient()
+    adapter = UaccAdapter(client)
+    result = adapter.act("app.launch", {"target": "Google Chrome"})
+    assert result["launched"] == "Google Chrome"
+    assert client.calls[-1] == ("launch_app", {"app": "chrome"})
+
+    adapter.act("app.launch", {"target": "记事本"})
+    assert client.calls[-1] == ("launch_app", {"app": "notepad"})
+
+    adapter.act("app.launch", {"target": "example.exe", "args": ["--flag"]})
+    assert client.calls[-1] == ("launch_app", {"app": "example.exe", "arguments": "--flag"})
+
+
 def test_default_command_bootstraps_missing_helper_cache_invalidator() -> None:
     """Pinned uacc 1.1.0 MCP server calls invalidate_tree_cache without importing it."""
     import sys

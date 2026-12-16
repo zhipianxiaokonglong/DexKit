@@ -253,3 +253,19 @@ def test_adapter_exposes_only_semantic_names_in_tool_map() -> None:
 
     assert set(TOOL_MAP) == {tool.name for tool in TOOLS}
     assert len(TOOL_MAP) == 9
+
+
+def test_default_command_bootstraps_missing_helper_cache_invalidator() -> None:
+    """Pinned uacc 1.1.0 MCP server calls invalidate_tree_cache without importing it."""
+    import sys
+
+    from dexkit.adapters.uacc import _HELPER_BOOTSTRAP, default_command
+
+    command = default_command()
+    assert command[0] == sys.executable
+    assert command[1] == "-c"
+    assert command[2] == _HELPER_BOOTSTRAP
+    assert "import uacc_mcp.server as _s" in _HELPER_BOOTSTRAP
+    assert "from uacc.core.accessibility import invalidate_tree_cache as _i" in _HELPER_BOOTSTRAP
+    assert "_s.invalidate_tree_cache = _i" in _HELPER_BOOTSTRAP
+    assert command[-4:] == ["--transport", "stdio", "--safe-mode", "true"]

@@ -227,3 +227,10 @@
   `7e9516f00c0de117ab904c584d59b2c9e8506d283c1f4d4c88e8a6e53dd254a8`；
   不自动升级；`uacc` 只在适配器实现与文档中出现。
 - 多任务/跨进程鉴权/审计仍不在 DexKit（由 Dounai 监督者负责）。
+- 助手启动方式：固定 wheel 未改动；`uacc==1.1.0` 的 MCP server 在
+  `click` / `type_text` / `hotkey` / `scroll` / `drag` 动作后会调用
+  `invalidate_tree_cache()` 但模块未导入该名称，导致动作已执行却返回失败
+  （`NameError`）。适配器以 `python -c` 引导脚本先绑定
+  `uacc.core.accessibility.invalidate_tree_cache`，再调用助手 `main()`，
+  不改 wheel，结果与错误码语义保持正确（动作成功返回 200）。
+  `/v1/health` 仍报告 `pinned_version: 1.1.0` 与 `helper_tools: 68`。

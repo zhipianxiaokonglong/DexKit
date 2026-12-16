@@ -55,8 +55,30 @@ ALLOWED_HELPER_TOOLS = frozenset(
 )
 
 
+# uacc==1.1.0's MCP server calls ``invalidate_tree_cache()`` after several
+# tools (click / type_text / hotkey / scroll / drag) but never imports that
+# name at module level: the action runs and is then reported as failed with
+# ``NameError: name 'invalidate_tree_cache' is not defined``.  We keep the
+# pinned wheel untouched and bind its own accessibility function before
+# starting the helper's MCP main.
+_HELPER_BOOTSTRAP = (
+    "import uacc_mcp.server as _s;"
+    "from uacc.core.accessibility import invalidate_tree_cache as _i;"
+    "_s.invalidate_tree_cache = _i;"
+    "_s.main()"
+)
+
+
 def default_command() -> list[str]:
-    return [sys.executable, "-m", "uacc.mcp", "--transport", "stdio", "--safe-mode", "true"]
+    return [
+        sys.executable,
+        "-c",
+        _HELPER_BOOTSTRAP,
+        "--transport",
+        "stdio",
+        "--safe-mode",
+        "true",
+    ]
 
 
 def _release_inputs() -> None:
